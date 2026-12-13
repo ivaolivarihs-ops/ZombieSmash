@@ -26,6 +26,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spriteSrcRect = Rect(0, 0, 384, 384)
+    private val muscularSrcRect = Rect(0, 0, 512, 512)
     private val spriteDstRect = RectF()
 
     private val customTypeface: Typeface = try {
@@ -221,15 +222,20 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun drawZombies(canvas: Canvas) {
         for (z in engine.zombies) {
-            val frameBitmap = spriteManager.getFrame(z.animState, z.animFrame, z.facingLeft)
             val r = z.type.radius
+            val isMuscular = z.type == ZombieType.MUSCULAR
+            val frameBitmap = if (isMuscular) {
+                spriteManager.getMuscularFrame(z.muscularClip, z.animFrame, z.facingLeft)
+            } else {
+                spriteManager.getFrame(z.animState, z.animFrame, z.facingLeft)
+            }
 
             if (frameBitmap != null) {
                 canvas.save()
-                // In all 384x384 sheets, the zombie's feet sit at y = 346 (90.1% down the 384px cell).
-                // Align that foot baseline cleanly with (z.y + r) so zombies stand solidly on groundY.
-                val drawSize = 384f * z.type.spriteScale
-                val footOffsetFromCenter = (346f - 192f) * z.type.spriteScale
+                val cellPx = if (isMuscular) 512f else 384f
+                val footBaselinePx = if (isMuscular) 468f else 346f
+                val drawSize = cellPx * z.type.spriteScale
+                val footOffsetFromCenter = (footBaselinePx - cellPx * 0.5f) * z.type.spriteScale
                 val centerY = (z.y + r) - footOffsetFromCenter
 
                 canvas.translate(z.x, centerY)
@@ -240,12 +246,13 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 spriteManager.configurePaintForZombie(z)
                 val halfSize = drawSize * 0.5f
                 spriteDstRect.set(-halfSize, -halfSize, halfSize, halfSize)
-                canvas.drawBitmap(frameBitmap, spriteSrcRect, spriteDstRect, spriteManager.pixelPaint)
+                val src = if (isMuscular) muscularSrcRect else spriteSrcRect
+                canvas.drawBitmap(frameBitmap, src, spriteDstRect, spriteManager.pixelPaint)
                 canvas.restore()
             }
 
-            // Health bar for damaged or Brute zombies (hidden during final death collapse)
-            if (!z.isDying && (z.hp < z.type.maxHp || z.type == ZombieType.BRUTE)) {
+            // Health bar for damaged, Muscular, or Brute zombies (hidden during final death collapse)
+            if (!z.isDying && (z.hp < z.type.maxHp || z.type == ZombieType.BRUTE || isMuscular)) {
                 val barW = r * 1.4f
                 val pct = (z.hp.toFloat() / z.type.maxHp).coerceIn(0f, 1f)
                 val barY = if (z.isCrawling) z.y - r * 0.1f else z.y - r * 1.55f

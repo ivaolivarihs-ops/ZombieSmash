@@ -26,7 +26,6 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
     val particles = mutableListOf<Particle>()
     val floatingTexts = mutableListOf<FloatingText>()
 
-    // Special weapon cooldowns (in seconds)
     var boulderCooldown = 0f
     var freezeCooldown = 0f
     var barricadeCooldown = 0f
@@ -43,7 +42,6 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
     private var zombiesRemainingToSpawn = 0
     private var totalZombiesInDay = 1
 
-    // Multi-touch pointer tracking
     private data class PointerDrag(
         val zombieId: Long,
         var lastX: Float,
@@ -106,13 +104,11 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
     fun update(dt: Float) {
         if (state != GameState.PLAYING) return
 
-        // Cooldowns & screen shake
         if (boulderCooldown > 0f) boulderCooldown = max(0f, boulderCooldown - dt)
         if (freezeCooldown > 0f) freezeCooldown = max(0f, freezeCooldown - dt)
         if (barricadeCooldown > 0f) barricadeCooldown = max(0f, barricadeCooldown - dt)
         if (screenShakeTimer > 0f) screenShakeTimer = max(0f, screenShakeTimer - dt)
 
-        // Wave spawning
         if (zombiesRemainingToSpawn > 0) {
             spawnTimer -= dt
             if (spawnTimer <= 0f) {
@@ -150,11 +146,11 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
                 b.vy = -abs(b.vy) * 0.35f
             }
 
-            // Crush zombies on contact
             for (z in zombies) {
                 if (!z.isDying && hypot(z.x - b.x, z.y - b.y) <= z.type.radius + b.radius) {
                     if (z.hitFlashTimer <= 0f) {
-                        z.bumpTimer = 0.45f
+                        z.bumpTimer = 0.75f
+                        z.isFlyingBackDeath = true
                         damageZombie(z, 180, launchVx = 550f, launchVy = -650f)
                         triggerShake(0.18f, 14f)
                     }
@@ -174,13 +170,23 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
             if (z.hitFlashTimer > 0f) z.hitFlashTimer = max(0f, z.hitFlashTimer - dt)
             if (z.frozenTimer > 0f) z.frozenTimer = max(0f, z.frozenTimer - dt)
             if (z.bumpTimer > 0f) z.bumpTimer = max(0f, z.bumpTimer - dt)
+            if (z.standUpTimer > 0f) z.standUpTimer = max(0f, z.standUpTimer - dt)
 
-            // Handle fatal dying animation sequence before removing from world
+            val isMuscular = z.type == ZombieType.MUSCULAR
+
             if (z.isDying) {
                 z.deathTimer += dt
-                z.setAnimation(ZombieAnimState.DYING_CRAWLING)
-                advanceZombieAnimation(z, dt)
-                if (z.deathTimer >= 0.72f) {
+                if (isMuscular) {
+                    z.setMuscularClip(
+                        if (z.isFlyingBackDeath) MuscularClip.FLYING_BACK_DEATH else MuscularClip.DYING
+                    )
+                    advanceMuscularAnimation(z, dt)
+                } else {
+                    z.setAnimation(ZombieAnimState.DYING_CRAWLING)
+                    advanceZombieAnimation(z, dt)
+                }
+                val maxDeathDuration = if (isMuscular) 0.90f else 0.72f
+                if (z.deathTimer >= maxDeathDuration) {
                     score += z.type.scoreValue
                     saveManager.coins += z.type.coinValue
                     spawnSplatter(z.x, z.y, 18, Color.parseColor("#B71C1C"))
@@ -195,14 +201,18 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
             val speedMult = if (z.isFrozen) 0.3f else 1.0f
 
             if (z.isGrabbed) {
-                // Distinguish ground dragging vs mid-air dragging based on height above ground
-                val heightAboveGround = (groundY - z.type.radius) - z.y
-                if (heightAboveGround > 55f) {
-                    z.setAnimation(ZombieAnimState.MID_AIR_DRAGGING)
+                if (isMuscular) {
+                    z.setMuscularClip(MuscularClip.LIFT_DRAG)
+                    advanceMuscularAnimation(z, dt)
                 } else {
-                    z.setAnimation(ZombieAnimState.GETTING_DRAGGED)
+                    val heightAboveGround = (groundY - z.type.radius) - z.y
+                    if (heightAboveGround > 55f) {
+                        z.setAnimation(ZombieAnimState.MID_AIR_DRAGGING)
+                    } else {
+                        z.setAnimation(ZombieAnimState.GETTING_DRAGGED)
+                    }
+                    advanceZombieAnimation(z, dt)
                 }
-                advanceZombieAnimation(z, dt)
                 continue
             }
 
@@ -210,54 +220,58 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
                 z.vy += gravity * dt
                 z.x += z.vx * dt
                 z.y += z.vy * dt
-                z.rotation += z.angularVelocity * dt
+                if (!isMuscular) {
+                    z.rotation += z.angularVelocity * dt
+                }
 
                 if (abs(z.vx) > 40f) {
                     z.facingLeft = z.vx < 0f
                 }
 
-                // Bump against right screen wall
                 if (z.x > screenWidth - z.type.radius) {
                     z.x = screenWidth - z.type.radius
                     z.vx = -abs(z.vx) * 0.65f
                     z.facingLeft = true
-                    z.bumpTimer = 0.45f
+                    z.bumpTimer = 0.75f
                     damageZombie(z, 25, 0f, 0f)
                 }
 
-                // Bump against survivor house wall if flung left
                 if (z.x < houseRightX + z.type.radius) {
                     z.x = houseRightX + z.type.radius
                     z.vx = abs(z.vx) * 0.55f
                     z.facingLeft = false
-                    z.bumpTimer = 0.45f
+                    z.bumpTimer = 0.75f
                     damageZombie(z, 30, 0f, 0f)
                 }
 
-                // Bump against other zombies mid-air or on the ground
                 for (other in zombies) {
                     if (other.id != z.id && !other.isGrabbed && !other.isDying) {
                         val dist = hypot(other.x - z.x, other.y - z.y)
                         val minDist = z.type.radius + other.type.radius
                         if (dist < minDist && abs(z.vx) + abs(z.vy) > 450f && other.hitFlashTimer <= 0f) {
-                            z.bumpTimer = 0.42f
-                            other.bumpTimer = 0.48f
-                            other.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+                            z.bumpTimer = 0.65f
+                            other.bumpTimer = 0.75f
+                            if (other.type == ZombieType.MUSCULAR) {
+                                other.setMuscularClip(MuscularClip.STUMBLING, forceRestart = true)
+                            } else {
+                                other.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+                            }
                             damageZombie(other, 45, launchVx = z.vx * 0.4f, launchVy = -340f)
                         }
                     }
                 }
 
-                // Animation while thrown in mid-air
-                if (z.bumpTimer > 0f) {
+                if (isMuscular) {
+                    z.setMuscularClip(MuscularClip.LIFT_DRAG)
+                } else if (z.bumpTimer > 0f) {
                     z.setAnimation(ZombieAnimState.BUMP)
                 } else {
                     z.setAnimation(ZombieAnimState.MID_AIR_DRAGGING)
                 }
 
-                // Ground landing / slam impact
                 if (z.y >= groundY - z.type.radius) {
                     val impactSpeed = abs(z.vy)
+                    val horizontalLaunch = abs(z.vx)
                     z.y = groundY - z.type.radius
                     z.isAirborne = false
                     z.vy = 0f
@@ -269,81 +283,139 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
                     if (impactSpeed > 420f) {
                         val freezeMult = if (z.isFrozen) 1.75f else 1.0f
                         val slamDamage = ((impactSpeed - 380f) * 0.22f * freezeMult).toInt()
-                        z.bumpTimer = 0.45f
-                        z.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+                        if (isMuscular) {
+                            if (impactSpeed > 780f || horizontalLaunch > 680f) {
+                                z.isFlyingBackDeath = true
+                                z.standUpTimer = 1.15f
+                                z.setMuscularClip(MuscularClip.STAND_UP, forceRestart = true)
+                            } else {
+                                z.bumpTimer = 0.85f
+                                z.setMuscularClip(MuscularClip.STUMBLING, forceRestart = true)
+                            }
+                        } else {
+                            z.bumpTimer = 0.45f
+                            z.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+                        }
                         damageZombie(z, slamDamage, 0f, 0f)
                         if (slamDamage >= 80) triggerShake(0.15f, 12f)
                     }
                 }
             } else {
-                // Grounded behavior
                 z.facingLeft = true
 
-                // Check barricade collision first
+                // Muscular Zombie recovering from knockdown via Stand Up clip
+                if (isMuscular && z.standUpTimer > 0f) {
+                    z.setMuscularClip(MuscularClip.STAND_UP)
+                    advanceMuscularAnimation(z, dt * speedMult)
+                    continue
+                }
+
                 val blockingBarricade = barricades.firstOrNull {
                     it.hp > 0 && abs(z.x - (it.x + it.width * 0.5f)) <= z.type.radius + it.width * 0.5f
                 }
 
                 if (blockingBarricade != null) {
-                    // Attacking barricade
-                    if (z.bumpTimer > 0f) {
-                        z.setAnimation(ZombieAnimState.BUMP)
-                    } else if (z.isCrawling) {
-                        z.setAnimation(ZombieAnimState.DYING_CRAWLING)
-                    } else {
-                        z.setAnimation(ZombieAnimState.ATTACKING)
-                    }
-
-                    z.attackCooldown -= dt * speedMult
-                    // Deal damage on the forward strike frame (frame 4 of Attacking.png)
-                    if (z.animState == ZombieAnimState.ATTACKING && z.animFrame == 4 && !z.attackStrikeDealt) {
-                        z.attackStrikeDealt = true
-                        blockingBarricade.hp -= z.type.damagePerHit
-                        spawnSplatter(blockingBarricade.x + 25f, groundY - 50f, 6, Color.parseColor("#D4A373"))
-                        if (blockingBarricade.hp <= 0) {
-                            barricades.remove(blockingBarricade)
+                    if (isMuscular) {
+                        when {
+                            z.bumpTimer > 0f -> z.setMuscularClip(MuscularClip.STUMBLING)
+                            z.isCrawling -> z.setMuscularClip(MuscularClip.CRAWL)
+                            else -> z.setMuscularClip(MuscularClip.RUNNING)
                         }
-                    } else if (z.animFrame < 4) {
-                        z.attackStrikeDealt = false
-                    }
-                } else if (z.x - z.type.radius > houseRightX) {
-                    // Moving toward house
-                    val moveSpeed = (if (z.isCrawling) z.type.speed * 0.55f else z.type.speed) * speedMult
-                    if (z.bumpTimer > 0f) {
-                        z.setAnimation(ZombieAnimState.BUMP)
-                    } else if (z.isCrawling) {
-                        z.setAnimation(ZombieAnimState.DYING_CRAWLING)
-                        z.x -= moveSpeed * dt
-                    } else if (moveSpeed > 5f) {
-                        z.setAnimation(ZombieAnimState.WALKING)
-                        z.x -= moveSpeed * dt
+                        z.attackCooldown -= dt * speedMult
+                        if (z.attackCooldown <= 0f) {
+                            z.attackCooldown = 0.85f
+                            blockingBarricade.hp -= z.type.damagePerHit
+                            spawnSplatter(blockingBarricade.x + 25f, groundY - 50f, 6, Color.parseColor("#D4A373"))
+                            if (blockingBarricade.hp <= 0) {
+                                barricades.remove(blockingBarricade)
+                            }
+                        }
                     } else {
-                        z.setAnimation(ZombieAnimState.IDLE)
-                    }
-                } else {
-                    // Reached the survivor house wall -> Attacking!
-                    z.x = houseRightX + z.type.radius
-                    if (z.bumpTimer > 0f) {
-                        z.setAnimation(ZombieAnimState.BUMP)
-                    } else if (z.isCrawling) {
-                        z.setAnimation(ZombieAnimState.DYING_CRAWLING)
-                    } else {
-                        z.setAnimation(ZombieAnimState.ATTACKING)
-                    }
+                        if (z.bumpTimer > 0f) {
+                            z.setAnimation(ZombieAnimState.BUMP)
+                        } else if (z.isCrawling) {
+                            z.setAnimation(ZombieAnimState.DYING_CRAWLING)
+                        } else {
+                            z.setAnimation(ZombieAnimState.ATTACKING)
+                        }
 
-                    // Strike house on frame 4 of Attacking.png (or on timer if crawling)
-                    if (z.animState == ZombieAnimState.ATTACKING) {
-                        if (z.animFrame == 4 && !z.attackStrikeDealt) {
+                        z.attackCooldown -= dt * speedMult
+                        if (z.animState == ZombieAnimState.ATTACKING && z.animFrame == 4 && !z.attackStrikeDealt) {
                             z.attackStrikeDealt = true
-                            applyHouseDamage(z.type.damagePerHit)
+                            blockingBarricade.hp -= z.type.damagePerHit
+                            spawnSplatter(blockingBarricade.x + 25f, groundY - 50f, 6, Color.parseColor("#D4A373"))
+                            if (blockingBarricade.hp <= 0) {
+                                barricades.remove(blockingBarricade)
+                            }
                         } else if (z.animFrame < 4) {
                             z.attackStrikeDealt = false
                         }
+                    }
+                } else if (z.x - z.type.radius > houseRightX) {
+                    val moveSpeed = (if (z.isCrawling) z.type.speed * 0.55f else z.type.speed) * speedMult
+                    if (isMuscular) {
+                        when {
+                            z.bumpTimer > 0f -> {
+                                z.setMuscularClip(MuscularClip.STUMBLING)
+                                z.x -= moveSpeed * 0.25f * dt
+                            }
+                            z.isCrawling -> {
+                                z.setMuscularClip(MuscularClip.CRAWL)
+                                z.x -= moveSpeed * dt
+                            }
+                            else -> {
+                                z.setMuscularClip(MuscularClip.RUNNING)
+                                z.x -= moveSpeed * dt
+                            }
+                        }
                     } else {
+                        if (z.bumpTimer > 0f) {
+                            z.setAnimation(ZombieAnimState.BUMP)
+                        } else if (z.isCrawling) {
+                            z.setAnimation(ZombieAnimState.DYING_CRAWLING)
+                            z.x -= moveSpeed * dt
+                        } else if (moveSpeed > 5f) {
+                            z.setAnimation(ZombieAnimState.WALKING)
+                            z.x -= moveSpeed * dt
+                        } else {
+                            z.setAnimation(ZombieAnimState.IDLE)
+                        }
+                    }
+                } else {
+                    z.x = houseRightX + z.type.radius
+                    if (isMuscular) {
+                        when {
+                            z.bumpTimer > 0f -> z.setMuscularClip(MuscularClip.STUMBLING)
+                            z.isCrawling -> z.setMuscularClip(MuscularClip.CRAWL)
+                            else -> z.setMuscularClip(MuscularClip.RUNNING)
+                        }
                         z.attackCooldown -= dt * speedMult
                         if (z.attackCooldown <= 0f) {
-                            z.attackCooldown = 1.2f
-                            applyHouseDamage(max(1, z.type.damagePerHit / 2))
+                            z.attackCooldown = 0.90f
+                            applyHouseDamage(if (z.isCrawling) max(1, z.type.damagePerHit / 2) else z.type.damagePerHit)
+                        }
+                    } else {
+                        if (z.bumpTimer > 0f) {
+                            z.setAnimation(ZombieAnimState.BUMP)
+                        } else if (z.isCrawling) {
+                            z.setAnimation(ZombieAnimState.DYING_CRAWLING)
+                        } else {
+                            z.setAnimation(ZombieAnimState.ATTACKING)
+                        }
+
+                        if (z.animState == ZombieAnimState.ATTACKING) {
+                            if (z.animFrame == 4 && !z.attackStrikeDealt) {
+                                z.attackStrikeDealt = true
+                                applyHouseDamage(z.type.damagePerHit)
+                            } else if (z.animFrame < 4) {
+                                z.attackStrikeDealt = false
+                            }
+                        } else {
+                            z.attackCooldown -= dt * speedMult
+                            if (z.attackCooldown <= 0f) {
+                                z.attackCooldown = 1.2f
+                                applyHouseDamage(max(1, z.type.damagePerHit / 2))
+                            }
                         }
                     }
 
@@ -356,13 +428,15 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
                 }
             }
 
-            // Transition into Crawling when injured below 35% HP (before fatal 0 HP)
             if (z.hp > 0 && !z.isCrawling && z.hp <= (z.type.maxHp * 0.35f).toInt()) {
                 z.isCrawling = true
-                z.setAnimation(ZombieAnimState.DYING_CRAWLING, forceRestart = true)
+                if (isMuscular) {
+                    z.setMuscularClip(MuscularClip.CRAWL, forceRestart = true)
+                } else {
+                    z.setAnimation(ZombieAnimState.DYING_CRAWLING, forceRestart = true)
+                }
             }
 
-            // Trigger fatal dying animation at 0 HP
             if (z.hp <= 0 && !z.isDying) {
                 z.isDying = true
                 z.isAirborne = false
@@ -370,12 +444,44 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
                 z.rotation = 0f
                 z.y = groundY - z.type.radius
                 z.deathTimer = 0f
-                z.setAnimation(ZombieAnimState.DYING_CRAWLING, forceRestart = true)
+                if (isMuscular) {
+                    z.setMuscularClip(
+                        if (z.isFlyingBackDeath) MuscularClip.FLYING_BACK_DEATH else MuscularClip.DYING,
+                        forceRestart = true
+                    )
+                } else {
+                    z.setAnimation(ZombieAnimState.DYING_CRAWLING, forceRestart = true)
+                }
                 sfx.playSmash()
                 activeDrags.entries.removeIf { it.value.zombieId == z.id }
             }
 
-            advanceZombieAnimation(z, dt * (if (z.isFrozen) 0.45f else 1f))
+            val animDt = dt * (if (z.isFrozen) 0.45f else 1f)
+            if (isMuscular) {
+                advanceMuscularAnimation(z, animDt)
+            } else {
+                advanceZombieAnimation(z, animDt)
+            }
+        }
+    }
+
+    private fun advanceMuscularAnimation(z: Zombie, dt: Float) {
+        val clip = z.muscularClip
+        val totalFrames = when (clip) {
+            MuscularClip.RUNNING -> 12
+            MuscularClip.STUMBLING -> 14
+            MuscularClip.FLYING_BACK_DEATH -> 14
+            MuscularClip.DYING -> 14
+            MuscularClip.CRAWL -> 12
+            MuscularClip.STAND_UP -> 16
+            MuscularClip.LIFT_DRAG -> 2
+        }
+        z.animTime += dt
+        val rawIndex = (z.animTime * clip.fps).toInt()
+        z.animFrame = if (clip.loop) {
+            rawIndex % totalFrames
+        } else {
+            min(totalFrames - 1, rawIndex)
         }
     }
 
@@ -393,11 +499,9 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
 
         z.animFrame = when {
             state == ZombieAnimState.DYING_CRAWLING && !z.isDying -> {
-                // Crawling loop uses frames 4..7 (prone crawl cycle) after initial collapse frames 0..3
                 if (rawIndex < 4) rawIndex else 4 + ((rawIndex - 4) % 4)
             }
             state == ZombieAnimState.DYING_CRAWLING && z.isDying -> {
-                // Full 0..7 collapse and lie flat on fatal death
                 min(totalFrames - 1, rawIndex)
             }
             state.loop -> rawIndex % totalFrames
@@ -454,8 +558,9 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
     private fun spawnZombie() {
         val roll = Random.nextFloat()
         val type = when {
-            day >= 3 && roll < 0.22f -> ZombieType.BRUTE
-            day >= 2 && roll < 0.48f -> ZombieType.RUNNER
+            day >= 3 && roll < 0.20f -> ZombieType.BRUTE
+            day >= 2 && roll < 0.45f -> ZombieType.MUSCULAR
+            day >= 2 && roll < 0.68f -> ZombieType.RUNNER
             else -> ZombieType.WALKER
         }
         zombies.add(
@@ -480,7 +585,12 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
             target.vx = 0f
             target.vy = 0f
             target.rotation = 0f
-            target.setAnimation(ZombieAnimState.GETTING_DRAGGED, forceRestart = true)
+            target.isFlyingBackDeath = false
+            if (target.type == ZombieType.MUSCULAR) {
+                target.setMuscularClip(MuscularClip.LIFT_DRAG, forceRestart = true)
+            } else {
+                target.setAnimation(ZombieAnimState.GETTING_DRAGGED, forceRestart = true)
+            }
             activeDrags[pointerId] = PointerDrag(
                 zombieId = target.id,
                 lastX = x,
@@ -517,13 +627,17 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
         val elapsedMs = System.currentTimeMillis() - drag.downTimeMs
         val moveDist = hypot(x - drag.downX, y - drag.downY)
 
-        // Quick tap without dragging triggers Tap-to-Stomp!
         if (elapsedMs < 190L && moveDist < 32f) {
             val stompDmg = 45 + (saveManager.stompDamageLevel - 1) * 20
             z.y = groundY - z.type.radius
             z.isAirborne = false
-            z.bumpTimer = 0.35f
-            z.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+            if (z.type == ZombieType.MUSCULAR) {
+                z.bumpTimer = 0.75f
+                z.setMuscularClip(MuscularClip.STUMBLING, forceRestart = true)
+            } else {
+                z.bumpTimer = 0.35f
+                z.setAnimation(ZombieAnimState.BUMP, forceRestart = true)
+            }
             damageZombie(z, stompDmg, 0f, 0f)
             sfx.playSmash()
         } else {
@@ -532,7 +646,14 @@ class GameEngine(private val saveManager: SaveManager, private val sfx: SoundEff
             z.vy = drag.vy.coerceIn(-3000f, 3000f)
             z.facingLeft = z.vx < 0f
             z.angularVelocity = z.vx * 0.22f
-            z.setAnimation(ZombieAnimState.MID_AIR_DRAGGING, forceRestart = true)
+            if (z.type == ZombieType.MUSCULAR) {
+                if (abs(z.vx) > 750f || abs(z.vy) > 750f) {
+                    z.isFlyingBackDeath = true
+                }
+                z.setMuscularClip(MuscularClip.LIFT_DRAG, forceRestart = true)
+            } else {
+                z.setAnimation(ZombieAnimState.MID_AIR_DRAGGING, forceRestart = true)
+            }
         }
     }
 

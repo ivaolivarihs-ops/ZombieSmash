@@ -29,11 +29,6 @@ class MainActivity : AppCompatActivity() {
         gameView.pauseGame()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        gameView.destroy()
-    }
-
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {

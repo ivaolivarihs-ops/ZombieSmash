@@ -4,13 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import org.json.JSONObject
 
 enum class ZombieAnimState(
     val fps: Float,
@@ -25,14 +25,23 @@ enum class ZombieAnimState(
     DYING_CRAWLING(fps = 11f, loop = false)
 }
 
+data class RigAnchors(
+    val headX: Float, val headY: Float,
+    val torsoX: Float, val torsoY: Float,
+    val hipsX: Float, val hipsY: Float
+)
+
 class SpriteManager(context: Context) {
 
-    // Cached frames normalized to face LEFT (toward the house at x = houseRightX)
+    // Normal pixel-art frames normalized to face LEFT and mirrored to face RIGHT
     private val leftFrames = mutableMapOf<ZombieAnimState, Array<Bitmap>>()
-    // Cached frames mirrored to face RIGHT (when flung/knocked rightward)
     private val rightFrames = mutableMapOf<ZombieAnimState, Array<Bitmap>>()
 
-    // Crisp pixel-art paint (nearest-neighbor filtering, zero anti-alias blur)
+    // Muscular Zombie Mixamo FBX-baked sprite sheets (512x512 cells, natively facing RIGHT)
+    private val muscularLeftFrames = mutableMapOf<MuscularClip, Array<Bitmap>>()
+    private val muscularRightFrames = mutableMapOf<MuscularClip, Array<Bitmap>>()
+    private val muscularAnchors = mutableMapOf<MuscularClip, List<RigAnchors>>()
+
     val pixelPaint = Paint().apply {
         isFilterBitmap = false
         isAntiAlias = false
@@ -89,41 +98,80 @@ class SpriteManager(context: Context) {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
 
-        // 1. NORMAL ZOMBIE.png (single idle frame, 1173x1341, already faces LEFT)
+        // Standard 384x384 pixel-art zombie sheets
         loadSingleIdleSprite(context, "zombies/normal/normal_zombie.png", opts)
-
-        // 2. WALKING.png (8 frames of 384x384, faces RIGHT -> mirror for LEFT)
         loadSheet(context, "zombies/normal/walking.png", ZombieAnimState.WALKING, frameCount = 8, sourceFacesLeft = false, opts)
-
-        // 3. Attacking.png (8 frames of 384x384, already faces LEFT)
         loadSheet(context, "zombies/normal/attacking.png", ZombieAnimState.ATTACKING, frameCount = 8, sourceFacesLeft = true, opts)
-
-        // 4. bump to wall and other zombie.png (8 frames of 384x384, faces RIGHT -> mirror for LEFT)
         loadSheet(context, "zombies/normal/bump.png", ZombieAnimState.BUMP, frameCount = 8, sourceFacesLeft = false, opts)
-
-        // 5. getting dragged.png (8 frames of 384x384, faces RIGHT -> mirror for LEFT)
         loadSheet(context, "zombies/normal/getting_dragged.png", ZombieAnimState.GETTING_DRAGGED, frameCount = 8, sourceFacesLeft = false, opts)
-
-        // 6. Mid-Air Dragging Animation..png (8 frames of 384x384, faces RIGHT -> mirror for LEFT)
         loadSheet(context, "zombies/normal/mid_air_dragging.png", ZombieAnimState.MID_AIR_DRAGGING, frameCount = 8, sourceFacesLeft = false, opts)
-
-        // 7. zombie dying and crawling.png (8 frames of 384x384, faces RIGHT -> mirror for LEFT)
         loadSheet(context, "zombies/normal/dying_crawling.png", ZombieAnimState.DYING_CRAWLING, frameCount = 8, sourceFacesLeft = false, opts)
+
+        // Muscular Zombie Mixamo FBX-baked 512x512 sheets + skeletal anchor metadata
+        loadMuscularRig(context, opts)
+    }
+
+    private fun loadMuscularRig(context: Context, opts: BitmapFactory.Options) {
+        try {
+            val jsonStr = context.assets.open("zombies/muscular/rig_anchors.json").bufferedReader().use { it.readText() }
+            val root = JSONObject(jsonStr)
+            val clipsObj = root.getJSONObject("clips")
+
+            for (clip in MuscularClip.values()) {
+                val clipMeta = clipsObj.optJSONObject(clip.key) ?: continue
+                val frameCount = clipMeta.getInt("frameCount")
+                val anchorsJson = clipMeta.getJSONArray("anchors")
+                val anchorList = ArrayList<RigAnchors>(anchorsJson.length())
+
+                for (i in 0 until anchorsJson.length()) {
+                    val a = anchorsJson.getJSONObject(i)
+                    val head = a.getJSONArray("head")
+                    val torso = a.getJSONArray("torso")
+                    val hips = a.getJSONArray("hips")
+                    anchorList.add(
+                        RigAnchors(
+                            headX = head.getDouble(0).toFloat(),
+                            headY = head.getDouble(1).toFloat(),
+                            torsoX = torso.getDouble(0).toFloat(),
+                            torsoY = torso.getDouble(1).toFloat(),
+                            hipsX = hips.getDouble(0).toFloat(),
+                            hipsY = hips.getDouble(1).toFloat()
+                        )
+                    )
+                }
+                muscularAnchors[clip] = anchorList
+
+                val sheet = context.assets.open("zombies/muscular/${clip.key}.png").use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                } ?: continue
+
+                val frameW = sheet.width / frameCount
+                val frameH = sheet.height
+                // Source Mixamo animations travel along +Z (facing RIGHT); mirror horizontally for LEFT
+                val rightArr = Array(frameCount) { i ->
+                    Bitmap.createBitmap(sheet, i * frameW, 0, frameW, frameH)
+                }
+                val leftArr = Array(frameCount) { i ->
+                    flipHorizontal(rightArr[i])
+                }
+                sheet.recycle()
+                muscularRightFrames[clip] = rightArr
+                muscularLeftFrames[clip] = leftArr
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun loadSingleIdleSprite(context: Context, assetPath: String, opts: BitmapFactory.Options) {
         val raw = context.assets.open(assetPath).use { BitmapFactory.decodeStream(it, null, opts) } ?: return
-        // Normalize into a 384x384 canvas with foot baseline aligned at y=346 to match the 8-frame sheets
         val cellSize = 384
         val leftFrame = Bitmap.createBitmap(cellSize, cellSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(leftFrame)
 
-        // Crop non-transparent bounds from NORMAL ZOMBIE.png (x: 97..1094, y: 96..1314)
-        // Preserve aspect ratio without stretching
         val srcRect = Rect(90, 90, 1100, 1320)
         val srcW = srcRect.width().toFloat()
         val srcH = srcRect.height().toFloat()
-        val targetH = 304f // Matches standing height (y=42..346) in WALKING/ATTACKING sheets
+        val targetH = 304f
         val scale = targetH / srcH
         val targetW = srcW * scale
         val left = (cellSize - targetW) * 0.5f
@@ -180,12 +228,24 @@ class SpriteManager(context: Context) {
         val bank = if (facingLeft) leftFrames else rightFrames
         val frames = bank[state] ?: return null
         if (frames.isEmpty()) return null
-        val safeIdx = frameIndex.coerceIn(0, frames.size - 1)
-        return frames[safeIdx]
+        return frames[frameIndex.coerceIn(0, frames.size - 1)]
     }
 
-    fun getFrameCount(state: ZombieAnimState): Int {
-        return leftFrames[state]?.size ?: 1
+    fun getMuscularFrame(clip: MuscularClip, frameIndex: Int, facingLeft: Boolean): Bitmap? {
+        val bank = if (facingLeft) muscularLeftFrames else muscularRightFrames
+        val frames = bank[clip] ?: return null
+        if (frames.isEmpty()) return null
+        return frames[frameIndex.coerceIn(0, frames.size - 1)]
+    }
+
+    fun getMuscularFrameCount(clip: MuscularClip): Int {
+        return muscularLeftFrames[clip]?.size ?: 1
+    }
+
+    fun getMuscularAnchor(clip: MuscularClip, frameIndex: Int): RigAnchors? {
+        val list = muscularAnchors[clip] ?: return null
+        if (list.isEmpty()) return null
+        return list[frameIndex.coerceIn(0, list.size - 1)]
     }
 
     fun configurePaintForZombie(zombie: Zombie) {
@@ -202,8 +262,12 @@ class SpriteManager(context: Context) {
         val allBitmaps = mutableSetOf<Bitmap>()
         leftFrames.values.forEach { arr -> arr.forEach { allBitmaps.add(it) } }
         rightFrames.values.forEach { arr -> arr.forEach { allBitmaps.add(it) } }
+        muscularLeftFrames.values.forEach { arr -> arr.forEach { allBitmaps.add(it) } }
+        muscularRightFrames.values.forEach { arr -> arr.forEach { allBitmaps.add(it) } }
         leftFrames.clear()
         rightFrames.clear()
+        muscularLeftFrames.clear()
+        muscularRightFrames.clear()
         allBitmaps.forEach { if (!it.isRecycled) it.recycle() }
     }
 }

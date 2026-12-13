@@ -46,6 +46,18 @@ enum class ZombieType(
         coinValue = 8,
         damagePerHit = 5
     ),
+    MUSCULAR(
+        label = "Muscular",
+        maxHp = 240,
+        speed = 132f,
+        radius = 62f,
+        spriteScale = 0.54f,
+        bodyColor = Color.parseColor("#689F38"),
+        shirtColor = Color.parseColor("#D7CCC8"),
+        scoreValue = 55,
+        coinValue = 15,
+        damagePerHit = 12
+    ),
     BRUTE(
         label = "Brute",
         maxHp = 320,
@@ -58,6 +70,20 @@ enum class ZombieType(
         coinValue = 20,
         damagePerHit = 16
     )
+}
+
+enum class MuscularClip(
+    val key: String,
+    val fps: Float,
+    val loop: Boolean
+) {
+    RUNNING("running", fps = 16f, loop = true),
+    STUMBLING("stumbling", fps = 15f, loop = false),
+    FLYING_BACK_DEATH("flying_back_death", fps = 16f, loop = false),
+    DYING("dying", fps = 15f, loop = false),
+    CRAWL("crawl", fps = 14f, loop = true),
+    STAND_UP("stand_up", fps = 14f, loop = false),
+    LIFT_DRAG("lift_drag", fps = 6f, loop = true)
 }
 
 data class Zombie(
@@ -74,9 +100,12 @@ data class Zombie(
     var angularVelocity: Float = 0f,
     var facingLeft: Boolean = true,
     var animState: ZombieAnimState = ZombieAnimState.WALKING,
+    var muscularClip: MuscularClip = MuscularClip.RUNNING,
     var animTime: Float = 0f,
     var animFrame: Int = 0,
     var bumpTimer: Float = 0f,
+    var standUpTimer: Float = 0f,
+    var isFlyingBackDeath: Boolean = false,
     var attackCooldown: Float = 0f,
     var attackStrikeDealt: Boolean = false,
     var frozenTimer: Float = 0f,
@@ -91,6 +120,14 @@ data class Zombie(
     fun setAnimation(newState: ZombieAnimState, forceRestart: Boolean = false) {
         if (animState != newState || forceRestart) {
             animState = newState
+            animTime = 0f
+            animFrame = 0
+        }
+    }
+
+    fun setMuscularClip(newClip: MuscularClip, forceRestart: Boolean = false) {
+        if (muscularClip != newClip || forceRestart) {
+            muscularClip = newClip
             animTime = 0f
             animFrame = 0
         }
