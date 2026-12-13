@@ -15,6 +15,7 @@ enum class ZombieType(
     val maxHp: Int,
     val speed: Float,
     val radius: Float,
+    val spriteScale: Float,
     val bodyColor: Int,
     val shirtColor: Int,
     val scoreValue: Int,
@@ -25,7 +26,8 @@ enum class ZombieType(
         label = "Walker",
         maxHp = 100,
         speed = 95f,
-        radius = 44f,
+        radius = 48f,
+        spriteScale = 0.56f,
         bodyColor = Color.parseColor("#7CB342"),
         shirtColor = Color.parseColor("#455A64"),
         scoreValue = 15,
@@ -34,9 +36,10 @@ enum class ZombieType(
     ),
     RUNNER(
         label = "Runner",
-        maxHp = 75,
-        speed = 195f,
-        radius = 38f,
+        maxHp = 80,
+        speed = 190f,
+        radius = 44f,
+        spriteScale = 0.50f,
         bodyColor = Color.parseColor("#9CCC65"),
         shirtColor = Color.parseColor("#D84315"),
         scoreValue = 25,
@@ -47,7 +50,8 @@ enum class ZombieType(
         label = "Brute",
         maxHp = 320,
         speed = 55f,
-        radius = 64f,
+        radius = 68f,
+        spriteScale = 0.78f,
         bodyColor = Color.parseColor("#558B2F"),
         shirtColor = Color.parseColor("#3E2723"),
         scoreValue = 75,
@@ -68,13 +72,29 @@ data class Zombie(
     var isAirborne: Boolean = false,
     var rotation: Float = 0f,
     var angularVelocity: Float = 0f,
-    var walkCycle: Float = 0f,
+    var facingLeft: Boolean = true,
+    var animState: ZombieAnimState = ZombieAnimState.WALKING,
+    var animTime: Float = 0f,
+    var animFrame: Int = 0,
+    var bumpTimer: Float = 0f,
     var attackCooldown: Float = 0f,
+    var attackStrikeDealt: Boolean = false,
     var frozenTimer: Float = 0f,
-    var hitFlashTimer: Float = 0f
+    var hitFlashTimer: Float = 0f,
+    var isCrawling: Boolean = false,
+    var isDying: Boolean = false,
+    var deathTimer: Float = 0f
 ) {
     val isGrabbed: Boolean get() = grabbedByPointerId != -1
     val isFrozen: Boolean get() = frozenTimer > 0f
+
+    fun setAnimation(newState: ZombieAnimState, forceRestart: Boolean = false) {
+        if (animState != newState || forceRestart) {
+            animState = newState
+            animTime = 0f
+            animFrame = 0
+        }
+    }
 }
 
 data class Boulder(

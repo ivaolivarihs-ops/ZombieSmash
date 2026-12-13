@@ -5,18 +5,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import kotlin.math.sin
 import kotlin.random.Random
 
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
 
     private val saveManager = SaveManager(context)
     private val sfx = SoundEffects(context)
+    private val spriteManager = SpriteManager(context)
     private val engine = GameEngine(saveManager, sfx)
 
     private var gameThread: Thread? = null
@@ -24,6 +25,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private var lastMoveTime = System.nanoTime()
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val spriteSrcRect = Rect(0, 0, 384, 384)
+    private val spriteDstRect = RectF()
+
     private val customTypeface: Typeface = try {
         Typeface.createFromAsset(context.assets, "survi.ttf")
     } catch (_: Exception) {
@@ -88,7 +92,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         engine.screenWidth = w
         engine.screenHeight = h
 
-        // HUD Special Weapons (top right)
         val btnW = 145f
         val btnH = 86f
         val topY = 24f
@@ -97,12 +100,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         freezeBtn.set(barricadeBtn.left - 16f - btnW, topY, barricadeBtn.left - 16f, topY + btnH)
         boulderBtn.set(freezeBtn.left - 16f - btnW, topY, freezeBtn.left - 16f, topY + btnH)
 
-        // Menu / Overlay buttons
         playBtn.set(w * 0.5f - 210f, h * 0.62f, w * 0.5f + 210f, h * 0.62f + 110f)
         resumeBtn.set(w * 0.5f - 190f, h * 0.42f, w * 0.5f + 190f, h * 0.42f + 95f)
         quitMenuBtn.set(w * 0.5f - 190f, h * 0.58f, w * 0.5f + 190f, h * 0.58f + 95f)
 
-        // Shop Upgrade Cards
         val cardW = w * 0.20f
         val cardH = h * 0.36f
         val startX = w * 0.06f
@@ -162,7 +163,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun drawEnvironment(canvas: Canvas) {
-        // Sky transitions slightly darker on higher days
         val skyColor = when (engine.day % 3) {
             1 -> Color.parseColor("#1D3557")
             2 -> Color.parseColor("#2B2D42")
@@ -221,50 +221,38 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun drawZombies(canvas: Canvas) {
         for (z in engine.zombies) {
-            canvas.save()
-            val bobOffset = if (!z.isAirborne && !z.isGrabbed) sin(z.walkCycle) * 5f else 0f
-            canvas.translate(z.x, z.y + bobOffset)
-            canvas.rotate(z.rotation)
-
+            val frameBitmap = spriteManager.getFrame(z.animState, z.animFrame, z.facingLeft)
             val r = z.type.radius
-            val baseBodyColor = when {
-                z.hitFlashTimer > 0f -> Color.WHITE
-                z.isFrozen -> Color.parseColor("#80DEEA")
-                else -> z.type.bodyColor
+
+            if (frameBitmap != null) {
+                canvas.save()
+                // In all 384x384 sheets, the zombie's feet sit at y = 346 (90.1% down the 384px cell).
+                // Align that foot baseline cleanly with (z.y + r) so zombies stand solidly on groundY.
+                val drawSize = 384f * z.type.spriteScale
+                val footOffsetFromCenter = (346f - 192f) * z.type.spriteScale
+                val centerY = (z.y + r) - footOffsetFromCenter
+
+                canvas.translate(z.x, centerY)
+                if (z.rotation != 0f) {
+                    canvas.rotate(z.rotation)
+                }
+
+                spriteManager.configurePaintForZombie(z)
+                val halfSize = drawSize * 0.5f
+                spriteDstRect.set(-halfSize, -halfSize, halfSize, halfSize)
+                canvas.drawBitmap(frameBitmap, spriteSrcRect, spriteDstRect, spriteManager.pixelPaint)
+                canvas.restore()
             }
-            val baseShirtColor = when {
-                z.hitFlashTimer > 0f -> Color.WHITE
-                z.isFrozen -> Color.parseColor("#4DD0E1")
-                else -> z.type.shirtColor
-            }
 
-            // Outstretched Zombie Arm
-            paint.color = baseBodyColor
-            canvas.drawRoundRect(-r * 1.35f, -r * 0.1f, -r * 0.2f, r * 0.18f, 8f, 8f, paint)
-
-            // Torso
-            paint.color = baseShirtColor
-            canvas.drawRoundRect(-r * 0.65f, -r * 0.25f, r * 0.65f, r * 0.85f, 14f, 14f, paint)
-
-            // Head
-            paint.color = baseBodyColor
-            canvas.drawCircle(0f, -r * 0.48f, r * 0.56f, paint)
-
-            // Glowing Eyes
-            paint.color = if (z.isFrozen) Color.WHITE else Color.parseColor("#FFD166")
-            canvas.drawCircle(-r * 0.24f, -r * 0.52f, r * 0.13f, paint)
-            canvas.drawCircle(r * 0.08f, -r * 0.52f, r * 0.11f, paint)
-
-            canvas.restore()
-
-            // Health bar for damaged or Brute zombies
-            if (z.hp < z.type.maxHp || z.type == ZombieType.BRUTE) {
-                val barW = r * 1.5f
+            // Health bar for damaged or Brute zombies (hidden during final death collapse)
+            if (!z.isDying && (z.hp < z.type.maxHp || z.type == ZombieType.BRUTE)) {
+                val barW = r * 1.4f
                 val pct = (z.hp.toFloat() / z.type.maxHp).coerceIn(0f, 1f)
-                paint.color = Color.argb(180, 0, 0, 0)
-                canvas.drawRect(z.x - barW * 0.5f, z.y - r * 1.25f, z.x + barW * 0.5f, z.y - r * 1.1f, paint)
+                val barY = if (z.isCrawling) z.y - r * 0.1f else z.y - r * 1.55f
+                paint.color = Color.argb(185, 0, 0, 0)
+                canvas.drawRect(z.x - barW * 0.5f, barY, z.x + barW * 0.5f, barY + 10f, paint)
                 paint.color = Color.parseColor("#EF476F")
-                canvas.drawRect(z.x - barW * 0.5f, z.y - r * 1.25f, z.x - barW * 0.5f + barW * pct, z.y - r * 1.1f, paint)
+                canvas.drawRect(z.x - barW * 0.5f, barY, z.x - barW * 0.5f + barW * pct, barY + 10f, paint)
             }
         }
     }
@@ -303,7 +291,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun drawHud(canvas: Canvas) {
-        // House HP Bar
         paint.color = Color.argb(180, 20, 20, 20)
         canvas.drawRoundRect(24f, 24f, 344f, 66f, 12f, 12f, paint)
         val hpRatio = (engine.houseHp.toFloat() / engine.maxHouseHp).coerceIn(0f, 1f)
@@ -314,13 +301,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.textSize = 26f
         canvas.drawText("HOUSE ${engine.houseHp}/${engine.maxHouseHp}", 42f, 54f, paint)
 
-        // Wave Progress Bar
         paint.color = Color.argb(180, 20, 20, 20)
         canvas.drawRoundRect(24f, 76f, 344f, 104f, 10f, 10f, paint)
         paint.color = Color.parseColor("#06D6A0")
         canvas.drawRoundRect(28f, 80f, 28f + 312f * engine.waveProgress, 100f, 8f, 8f, paint)
 
-        // Day, Score, Coins
         paint.color = Color.WHITE
         paint.textSize = 34f
         canvas.drawText("DAY ${engine.day}", 370f, 56f, paint)
@@ -328,12 +313,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.textSize = 28f
         canvas.drawText("COINS: ${saveManager.coins}   SCORE: ${engine.score}", 370f, 96f, paint)
 
-        // Special Weapon Buttons with Cooldown Fill
         drawWeaponButton(canvas, boulderBtn, "BOULDER", Color.parseColor("#E07A5F"), engine.boulderCooldown, engine.boulderMaxCooldown)
         drawWeaponButton(canvas, freezeBtn, "FREEZE", Color.parseColor("#3D5A80"), engine.freezeCooldown, engine.freezeMaxCooldown)
         drawWeaponButton(canvas, barricadeBtn, "WALL", Color.parseColor("#BC6C25"), engine.barricadeCooldown, engine.barricadeMaxCooldown)
 
-        // Pause Button
         paint.color = Color.argb(200, 40, 40, 40)
         canvas.drawRoundRect(pauseBtn, 14f, 14f, paint)
         paint.color = Color.WHITE
@@ -422,6 +405,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.color = Color.parseColor("#E63946")
         canvas.drawRoundRect(quitMenuBtn, 18f, 18f, paint)
         paint.color = Color.WHITE
+        paint.textSize = 34f
         canvas.drawText("MAIN MENU", quitMenuBtn.centerX(), quitMenuBtn.centerY() + 12f, paint)
         paint.textAlign = Paint.Align.LEFT
     }
@@ -601,5 +585,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 engine.startNextDay()
             }
         }
+    }
+
+    fun destroy() {
+        pauseGame()
+        spriteManager.release()
+        sfx.release()
     }
 }
